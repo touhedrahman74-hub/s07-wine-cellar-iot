@@ -1,7 +1,7 @@
+
 import asyncio
-import json
 import math
-import os
+import random
 from datetime import datetime, timezone
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -11,11 +11,15 @@ app = FastAPI(title="S07 Wine Cellar IoT")
 
 DEVICE_ID = "s07-2026512865"
 SCENARIO = "S07"
+SILENT_LIMIT_SECONDS = 15 * 60
 
 telemetry_history = []
 alerts = []
 connected_clients = set()
-last_reading_time = None
+
+last_reading_time = datetime.now(timezone.utc)
+silent_alert_sent = False
+monitor_task = None
 
 
 def calculate_dew_point(temp, humidity):
@@ -44,6 +48,45 @@ async def broadcast(data):
             disconnected.add(client)
 
     connected_clients.difference_update(disconnected)
+
+
+async def silent_device_monitor():
+    global silent_alert_sent
+
+    while True:
+        await asyncio.sleep(5)
+
+        elapsed = (
+            datetime.now(timezone.utc) - last_reading_time
+        ).total_seconds()
+
+        if elapsed >= SILENT_LIMIT_SECONDS and not silent_alert_sent:
+            silent_alert_sent = True
+
+            alert = {
+                "type": "SILENT DEVICE",
+                "message": (
+                    f"[S07] ALERT: No telemetry received "
+                    f"from {DEVICE_ID} for 15 minutes."
+                ),
+                "timestamp": datetime.now(timezone.utc).isoformat()
+            }
+
+            alerts.insert(0, alert)
+            await broadcast({"type": "alert", "data": alert})
+
+
+@app.on_event("startup")
+async def start_monitor():
+    global monitor_task
+    monitor_task = asyncio.create_task(silent_device_monitor())
+
+
+@app.on_event("shutdown")
+async def stop_monitor():
+    global monitor_task
+    if monitor_task:
+        monitor_task.cancel()
 
 
 @app.get("/health")
@@ -109,6 +152,7 @@ def dashboard():
           const response = await fetch('/api/simulate', {method:'POST'});
           const data = await response.json();
           console.log(data);
+          await loadData();
         }
 
         function showTelemetry(d) {
@@ -145,7 +189,10 @@ def dashboard():
 
         ws.onmessage = (event) => {
           const message = JSON.parse(event.data);
-          if (message.type === 'telemetry') showTelemetry(message.data);
+          if (message.type === 'telemetry') {
+            showTelemetry(message.data);
+            loadData();
+          }
           if (message.type === 'alert') loadData();
         };
 
@@ -159,13 +206,14 @@ def dashboard():
 
 @app.post("/api/telemetry")
 async def receive_telemetry(data: dict):
-    global last_reading_time
+    global last_reading_time, silent_alert_sent
 
     temp = float(data["temperature"])
     humidity = float(data["humidity"])
 
     if not -50 <= temp <= 80:
         return {"error": "Invalid temperature"}
+
     if not 0 < humidity <= 100:
         return {"error": "Invalid humidity"}
 
@@ -183,14 +231,18 @@ async def receive_telemetry(data: dict):
 
     telemetry_history.insert(0, telemetry)
     telemetry_history[:] = telemetry_history[:100]
+
     last_reading_time = datetime.now(timezone.utc)
+    silent_alert_sent = False
 
     await broadcast({"type": "telemetry", "data": telemetry})
 
     if temp > 18:
         alert = {
             "type": "HIGH TEMPERATURE",
-            "message": f"[S07] WineCellar ALERT: {temp} C, {humidity} %",
+            "message": (
+                f"[S07] WineCellar ALERT: {temp} C, {humidity} %"
+            ),
             "timestamp": telemetry["timestamp"]
         }
         alerts.insert(0, alert)
@@ -201,8 +253,6 @@ async def receive_telemetry(data: dict):
 
 @app.post("/api/simulate")
 async def simulate():
-    import random
-
     return await receive_telemetry({
         "temperature": round(random.uniform(12, 21), 2),
         "humidity": round(random.uniform(55, 95), 2)

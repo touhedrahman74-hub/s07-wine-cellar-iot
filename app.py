@@ -108,26 +108,21 @@ async def silent_device_monitor():
             }
 
             alerts.insert(0, alert)
-                        
-with get_db_connection() as conn:
-    conn.execute(
-        """
-        INSERT INTO alerts (alert_type, message, timestamp)
-        VALUES (%s, %s, %s)
-        """,
-        (
-            alert["type"],
-            alert["message"],
-            alert["timestamp"]
-        )
-    )
+
+            with get_db_connection() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO alerts (alert_type, message, timestamp)
+                    VALUES (%s, %s, %s)
+                    """,
+                    (
+                        alert["type"],
+                        alert["message"],
+                        alert["timestamp"]
+                    )
+                )
+
             await broadcast({"type": "alert", "data": alert})
-
-
-
-@app.on_event("startup")
-async def setup_database():
-    initialize_database()
 @app.on_event("startup")
 async def start_monitor():
     global monitor_task

@@ -1,19 +1,24 @@
+
 import os
-import psycopg
-from psycopg.rows import dict_row
 import asyncio
 import math
 import random
 from datetime import datetime, timezone
 
+import psycopg
+from psycopg.rows import dict_row
+
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
+
 
 app = FastAPI(title="S07 Wine Cellar IoT")
 
 DEVICE_ID = "s07-2026512865"
 SCENARIO = "S07"
 SILENT_LIMIT_SECONDS = 15 * 60
+
+DATABASE_URL = os.environ["DATABASE_URL"]
 
 telemetry_history = []
 alerts = []
@@ -23,8 +28,8 @@ last_reading_time = datetime.now(timezone.utc)
 silent_alert_sent = False
 monitor_task = None
 
-DATABASE_URL = os.environ["DATABASE_URL"]
 
+# ---------------- DATABASE ----------------
 
 def get_db_connection():
     return psycopg.connect(
@@ -35,6 +40,7 @@ def get_db_connection():
 
 def initialize_database():
     with get_db_connection() as conn:
+
         conn.execute("""
             CREATE TABLE IF NOT EXISTS telemetry (
                 id SERIAL PRIMARY KEY,
@@ -57,11 +63,15 @@ def initialize_database():
             )
         """)
 
+
+# ---------------- DEW POINT ----------------
+
 def calculate_dew_point(temp, humidity):
     g = (
         math.log(humidity / 100)
         + (17.62 * temp) / (243.12 + temp)
     )
+
     return round((243.12 * g) / (17.62 - g), 2)
 
 
@@ -70,8 +80,11 @@ def get_status(dew_point):
         return "DRY"
     elif dew_point < 10:
         return "IDEAL"
+
     return "MOULD RISK"
 
+
+# ---------------- WEBSOCKET ----------------
 
 async def broadcast(data):
     disconnected = set()
@@ -85,6 +98,8 @@ async def broadcast(data):
     connected_clients.difference_update(disconnected)
 
 
+# ---------------- SILENT DEVICE MONITOR ----------------
+
 async def silent_device_monitor():
     global silent_alert_sent
 
@@ -96,6 +111,7 @@ async def silent_device_monitor():
         ).total_seconds()
 
         if elapsed >= SILENT_LIMIT_SECONDS and not silent_alert_sent:
+
             silent_alert_sent = True
 
             alert = {
@@ -112,7 +128,8 @@ async def silent_device_monitor():
             with get_db_connection() as conn:
                 conn.execute(
                     """
-                    INSERT INTO alerts (alert_type, message, timestamp)
+                    INSERT INTO alerts
+                    (alert_type, message, timestamp)
                     VALUES (%s, %s, %s)
                     """,
                     (
@@ -122,24 +139,44 @@ async def silent_device_monitor():
                     )
                 )
 
-            await broadcast({"type": "alert", "data": alert})
+            await broadcast({
+                "type": "alert",
+                "data": alert
+            })
+
+
+# ---------------- STARTUP AND SHUTDOWN ----------------
+
 @app.on_event("startup")
 async def start_monitor():
     global monitor_task
-    monitor_task = asyncio.create_task(silent_device_monitor())
+
+    initialize_database()
+
+    monitor_task = asyncio.create_task(
+        silent_device_monitor()
+    )
 
 
 @app.on_event("shutdown")
 async def stop_monitor():
     global monitor_task
+
     if monitor_task:
         monitor_task.cancel()
 
 
+# ---------------- HEALTH CHECK ----------------
+
 @app.get("/health")
 def health():
-    return {"status": "running", "scenario": SCENARIO}
+    return {
+        "status": "running",
+        "scenario": SCENARIO
+    }
 
+
+# ---------------- DASHBOARD ----------------
 
 @app.get("/", response_class=HTMLResponse)
 def dashboard():
@@ -149,34 +186,79 @@ def dashboard():
     <head>
       <title>S07 Wine Cellar Dashboard</title>
       <meta name="viewport" content="width=device-width, initial-scale=1">
+
       <style>
-        body {font-family:Arial;background:#101827;color:white;
-              margin:30px;text-align:center}
-        .card {background:#1e293b;padding:20px;margin:12px;
-               border-radius:12px;display:inline-block;min-width:150px}
-        button {padding:12px 20px;background:#16a34a;color:white;
-                border:0;border-radius:8px;cursor:pointer}
-        #status {font-size:25px;font-weight:bold}
-        #timer {font-size:22px}
-        .danger {color:#ef4444}
-        pre {text-align:left;white-space:pre-wrap}
+        body {
+            font-family: Arial;
+            background: #101827;
+            color: white;
+            margin: 30px;
+            text-align: center;
+        }
+
+        .card {
+            background: #1e293b;
+            padding: 20px;
+            margin: 12px;
+            border-radius: 12px;
+            display: inline-block;
+            min-width: 150px;
+        }
+
+        button {
+            padding: 12px 20px;
+            background: #16a34a;
+            color: white;
+            border: 0;
+            border-radius: 8px;
+            cursor: pointer;
+        }
+
+        #status {
+            font-size: 25px;
+            font-weight: bold;
+        }
+
+        #timer {
+            font-size: 22px;
+        }
+
+        .danger {
+            color: #ef4444;
+        }
+
+        pre {
+            text-align: left;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+        }
       </style>
     </head>
+
     <body>
+
       <h1>Wine Cellar IoT Dashboard</h1>
+
       <p>Device: s07-2026512865 | Scenario: S07</p>
 
       <div class="card">
-        <h3>Temperature</h3><h2 id="temp">-- °C</h2>
+        <h3>Temperature</h3>
+        <h2 id="temp">-- °C</h2>
       </div>
+
       <div class="card">
-        <h3>Humidity</h3><h2 id="humidity">-- %</h2>
+        <h3>Humidity</h3>
+        <h2 id="humidity">-- %</h2>
       </div>
+
       <div class="card">
-        <h3>Dew Point</h3><h2 id="dew">-- °C</h2>
+        <h3>Dew Point</h3>
+        <h2 id="dew">-- °C</h2>
       </div>
+
       <div class="card">
-        <h3>Status</h3><h2 id="status">Waiting</h2>
+        <h3>Status</h3>
+        <h2 id="status">Waiting</h2>
       </div>
 
       <div class="card">
@@ -184,7 +266,11 @@ def dashboard():
         <div id="timer">No data</div>
       </div>
 
-      <p><button onclick="sendTelemetry()">Send Test Telemetry</button></p>
+      <p>
+        <button onclick="sendTelemetry()">
+            Send Test Telemetry
+        </button>
+      </p>
 
       <h2>Alerts</h2>
       <pre id="alerts">No alerts yet</pre>
@@ -193,66 +279,110 @@ def dashboard():
       <pre id="history">Waiting for data...</pre>
 
       <script>
+
         let lastTime = null;
 
         async function sendTelemetry() {
-          const response = await fetch('/api/simulate', {method:'POST'});
-          const data = await response.json();
-          console.log(data);
-          await loadData();
+            const response = await fetch(
+                '/api/simulate',
+                {method: 'POST'}
+            );
+
+            const data = await response.json();
+
+            console.log(data);
+
+            await loadData();
         }
 
         function showTelemetry(d) {
-          document.getElementById('temp').innerText = d.temperature + ' °C';
-          document.getElementById('humidity').innerText = d.humidity + ' %';
-          document.getElementById('dew').innerText = d.dewPoint + ' °C';
-          document.getElementById('status').innerText = d.status;
-          lastTime = new Date(d.timestamp).getTime();
-          refreshTimer();
+            document.getElementById('temp').innerText =
+                d.temperature + ' °C';
+
+            document.getElementById('humidity').innerText =
+                d.humidity + ' %';
+
+            document.getElementById('dew').innerText =
+                d.dewPoint + ' °C';
+
+            document.getElementById('status').innerText =
+                d.status;
+
+            lastTime = new Date(d.timestamp).getTime();
+
+            refreshTimer();
         }
 
         function refreshTimer() {
-          const el = document.getElementById('timer');
-          if (!lastTime) return;
-          const seconds = Math.floor((Date.now()-lastTime)/1000);
-          el.innerText = seconds + ' seconds';
-          el.className = seconds > 150 ? 'danger' : '';
+            const el = document.getElementById('timer');
+
+            if (!lastTime) return;
+
+            const seconds = Math.floor(
+                (Date.now() - lastTime) / 1000
+            );
+
+            el.innerText = seconds + ' seconds';
+
+            el.className = seconds > 150 ? 'danger' : '';
         }
 
         async function loadData() {
-          const h = await fetch('/api/history');
-          const history = await h.json();
-          document.getElementById('history').innerText =
-            JSON.stringify(history, null, 2);
-          if (history.length) showTelemetry(history[0]);
 
-          const a = await fetch('/api/alerts');
-          document.getElementById('alerts').innerText =
-            JSON.stringify(await a.json(), null, 2);
+            const h = await fetch('/api/history');
+            const history = await h.json();
+
+            document.getElementById('history').innerText =
+                JSON.stringify(history, null, 2);
+
+            if (history.length > 0) {
+                showTelemetry(history[0]);
+            }
+
+            const a = await fetch('/api/alerts');
+            const alertData = await a.json();
+
+            document.getElementById('alerts').innerText =
+                JSON.stringify(alertData, null, 2);
         }
 
-        const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const ws = new WebSocket(protocol + '//' + location.host + '/ws');
+        const protocol =
+            location.protocol === 'https:' ? 'wss:' : 'ws:';
+
+        const ws = new WebSocket(
+            protocol + '//' + location.host + '/ws'
+        );
 
         ws.onmessage = (event) => {
-          const message = JSON.parse(event.data);
-          if (message.type === 'telemetry') {
-            showTelemetry(message.data);
-            loadData();
-          }
-          if (message.type === 'alert') loadData();
+
+            const message = JSON.parse(event.data);
+
+            if (message.type === 'telemetry') {
+                showTelemetry(message.data);
+                loadData();
+            }
+
+            if (message.type === 'alert') {
+                loadData();
+            }
         };
 
         setInterval(refreshTimer, 1000);
+
         loadData();
+
       </script>
+
     </body>
     </html>
     """
 
 
+# ---------------- RECEIVE TELEMETRY ----------------
+
 @app.post("/api/telemetry")
 async def receive_telemetry(data: dict):
+
     global last_reading_time, silent_alert_sent
 
     temp = float(data["temperature"])
@@ -264,7 +394,12 @@ async def receive_telemetry(data: dict):
     if not 0 < humidity <= 100:
         return {"error": "Invalid humidity"}
 
-    dew_point = calculate_dew_point(temp, humidity)
+    dew_point = calculate_dew_point(
+        temp,
+        humidity
+    )
+
+    timestamp = datetime.now(timezone.utc)
 
     telemetry = {
         "deviceId": DEVICE_ID,
@@ -273,88 +408,160 @@ async def receive_telemetry(data: dict):
         "humidity": humidity,
         "dewPoint": dew_point,
         "status": get_status(dew_point),
-        "timestamp": datetime.now(timezone.utc).isoformat()
+        "timestamp": timestamp.isoformat()
     }
 
     telemetry_history.insert(0, telemetry)
     telemetry_history[:] = telemetry_history[:100]
 
-    
-with get_db_connection() as conn:
-    conn.execute(
-        """
-        INSERT INTO telemetry
-        (device_id, scenario, temperature, humidity,
-         dew_point, status, timestamp)
-        VALUES (%s, %s, %s, %s, %s, %s, %s)
-        """,
-        (
-            telemetry["deviceId"],
-            telemetry["scenario"],
-            telemetry["temperature"],
-            telemetry["humidity"],
-            telemetry["dewPoint"],
-            telemetry["status"],
-            telemetry["timestamp"]
-        )
-    )
+    # Save telemetry to PostgreSQL
+    with get_db_connection() as conn:
 
+        conn.execute(
+            """
+            INSERT INTO telemetry
+            (
+                device_id,
+                scenario,
+                temperature,
+                humidity,
+                dew_point,
+                status,
+                timestamp
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            """,
+            (
+                telemetry["deviceId"],
+                telemetry["scenario"],
+                telemetry["temperature"],
+                telemetry["humidity"],
+                telemetry["dewPoint"],
+                telemetry["status"],
+                timestamp
+            )
+        )
 
     last_reading_time = datetime.now(timezone.utc)
     silent_alert_sent = False
 
-    await broadcast({"type": "telemetry", "data": telemetry})
+    await broadcast({
+        "type": "telemetry",
+        "data": telemetry
+    })
 
+    # High temperature alert
     if temp > 18:
+
         alert = {
             "type": "HIGH TEMPERATURE",
             "message": (
-                f"[S07] WineCellar ALERT: {temp} C, {humidity} %"
+                f"[S07] WineCellar ALERT: "
+                f"{temp} C, {humidity} %"
             ),
-            "timestamp": telemetry["timestamp"]
-              }
+            "timestamp": timestamp.isoformat()
+        }
+
         alerts.insert(0, alert)
 
         with get_db_connection() as conn:
+
             conn.execute(
                 """
-                INSERT INTO alerts (alert_type, message, timestamp)
+                INSERT INTO alerts
+                (alert_type, message, timestamp)
                 VALUES (%s, %s, %s)
                 """,
                 (
                     alert["type"],
                     alert["message"],
-                    alert["timestamp"]
+                    timestamp
                 )
             )
 
-        await broadcast({"type": "alert", "data": alert})
+        await broadcast({
+            "type": "alert",
+            "data": alert
+        })
 
     return telemetry
+
+
+# ---------------- SIMULATE TELEMETRY ----------------
+
+@app.post("/api/simulate")
+async def simulate():
+
     return await receive_telemetry({
-        "temperature": round(random.uniform(12, 21), 2),
-        "humidity": round(random.uniform(55, 95), 2)
+        "temperature": round(
+            random.uniform(12, 21), 2
+        ),
+        "humidity": round(
+            random.uniform(55, 95), 2
+        )
     })
 
 
+# ---------------- TELEMETRY HISTORY ----------------
+
 @app.get("/api/history")
 def history():
-    return telemetry_history
 
+    with get_db_connection() as conn:
+
+        rows = conn.execute(
+            """
+            SELECT
+                device_id AS "deviceId",
+                scenario,
+                temperature,
+                humidity,
+                dew_point AS "dewPoint",
+                status,
+                timestamp
+            FROM telemetry
+            ORDER BY id DESC
+            LIMIT 100
+            """
+        ).fetchall()
+
+    return rows
+
+
+# ---------------- ALERT HISTORY ----------------
 
 @app.get("/api/alerts")
 def get_alerts():
-    return alerts
 
+    with get_db_connection() as conn:
+
+        rows = conn.execute(
+            """
+            SELECT
+                alert_type AS type,
+                message,
+                timestamp
+            FROM alerts
+            ORDER BY id DESC
+            LIMIT 100
+            """
+        ).fetchall()
+
+    return rows
+
+
+# ---------------- WEBSOCKET ENDPOINT ----------------
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
+
     await websocket.accept()
+
     connected_clients.add(websocket)
 
     try:
         while True:
             await websocket.receive_text()
+
     except WebSocketDisconnect:
         connected_clients.discard(websocket)
-

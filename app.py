@@ -3,6 +3,8 @@ import os
 import asyncio
 import math
 import random
+import smtplib
+from email.message import EmailMessage
 from datetime import datetime, timezone
 
 import psycopg
@@ -20,6 +22,10 @@ SILENT_LIMIT_SECONDS = 15 * 60
 
 DATABASE_URL = os.environ["DATABASE_URL"]
 
+SMTP_USERNAME = os.getenv("SMTP_USERNAME")
+SMTP_PASSWORD = os.getenv("SMTP_PASSWORD")
+ALERT_EMAIL = os.getenv("ALERT_EMAIL")
+
 telemetry_history = []
 alerts = []
 connected_clients = set()
@@ -27,6 +33,53 @@ connected_clients = set()
 last_reading_time = datetime.now(timezone.utc)
 silent_alert_sent = False
 monitor_task = None
+
+
+# ---------------- EMAIL ALERT ----------------
+
+def send_email_alert(temp, humidity):
+
+    if not SMTP_USERNAME or not SMTP_PASSWORD or not ALERT_EMAIL:
+        print("Email settings are missing.")
+        return False
+
+    msg = EmailMessage()
+    msg["Subject"] = "S07 Wine Cellar - HIGH TEMPERATURE ALERT"
+    msg["From"] = SMTP_USERNAME
+    msg["To"] = ALERT_EMAIL
+
+    msg.set_content(
+        f"""
+WINE CELLAR HIGH TEMPERATURE ALERT
+
+Device ID: {DEVICE_ID}
+Scenario: {SCENARIO}
+Temperature: {temp} C
+Humidity: {humidity} %
+
+Warning: Temperature exceeded 18 C.
+Please check the wine cellar.
+"""
+    )
+
+    try:
+        with smtplib.SMTP_SSL(
+            "smtp.gmail.com", 465, timeout=20
+        ) as server:
+
+            server.login(
+                SMTP_USERNAME,
+                SMTP_PASSWORD.replace(" ", "")
+            )
+
+            server.send_message(msg)
+
+        print("Gmail alert sent successfully!")
+        return True
+
+    except Exception as e:
+        print("Email sending failed:", e)
+        return False
 
 
 # ---------------- DATABASE ----------------
@@ -39,6 +92,7 @@ def get_db_connection():
 
 
 def initialize_database():
+
     with get_db_connection() as conn:
 
         conn.execute("""
@@ -67,17 +121,22 @@ def initialize_database():
 # ---------------- DEW POINT ----------------
 
 def calculate_dew_point(temp, humidity):
+
     g = (
         math.log(humidity / 100)
         + (17.62 * temp) / (243.12 + temp)
     )
 
-    return round((243.12 * g) / (17.62 - g), 2)
+    return round(
+        (243.12 * g) / (17.62 - g), 2
+    )
 
 
 def get_status(dew_point):
+
     if dew_point < 4:
         return "DRY"
+
     elif dew_point < 10:
         return "IDEAL"
 
@@ -87,11 +146,14 @@ def get_status(dew_point):
 # ---------------- WEBSOCKET ----------------
 
 async def broadcast(data):
+
     disconnected = set()
 
     for client in connected_clients:
+
         try:
             await client.send_json(data)
+
         except Exception:
             disconnected.add(client)
 
@@ -101,9 +163,11 @@ async def broadcast(data):
 # ---------------- SILENT DEVICE MONITOR ----------------
 
 async def silent_device_monitor():
+
     global silent_alert_sent
 
     while True:
+
         await asyncio.sleep(5)
 
         elapsed = (
@@ -126,6 +190,7 @@ async def silent_device_monitor():
             alerts.insert(0, alert)
 
             with get_db_connection() as conn:
+
                 conn.execute(
                     """
                     INSERT INTO alerts
@@ -145,10 +210,11 @@ async def silent_device_monitor():
             })
 
 
-# ---------------- STARTUP AND SHUTDOWN ----------------
+# ---------------- STARTUP ----------------
 
 @app.on_event("startup")
 async def start_monitor():
+
     global monitor_task
 
     initialize_database()
@@ -160,6 +226,7 @@ async def start_monitor():
 
 @app.on_event("shutdown")
 async def stop_monitor():
+
     global monitor_task
 
     if monitor_task:
@@ -170,6 +237,7 @@ async def stop_monitor():
 
 @app.get("/health")
 def health():
+
     return {
         "status": "running",
         "scenario": SCENARIO
@@ -180,198 +248,202 @@ def health():
 
 @app.get("/", response_class=HTMLResponse)
 def dashboard():
+
     return """
     <!DOCTYPE html>
     <html>
     <head>
-      <title>S07 Wine Cellar Dashboard</title>
-      <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>S07 Wine Cellar Dashboard</title>
+        <meta name="viewport" content="width=device-width, initial-scale=1">
 
-      <style>
-        body {
-            font-family: Arial;
-            background: #101827;
-            color: white;
-            margin: 30px;
-            text-align: center;
-        }
+        <style>
+            body {
+                font-family: Arial;
+                background: #101827;
+                color: white;
+                margin: 30px;
+                text-align: center;
+            }
 
-        .card {
-            background: #1e293b;
-            padding: 20px;
-            margin: 12px;
-            border-radius: 12px;
-            display: inline-block;
-            min-width: 150px;
-        }
+            .card {
+                background: #1e293b;
+                padding: 20px;
+                margin: 12px;
+                border-radius: 12px;
+                display: inline-block;
+                min-width: 150px;
+            }
 
-        button {
-            padding: 12px 20px;
-            background: #16a34a;
-            color: white;
-            border: 0;
-            border-radius: 8px;
-            cursor: pointer;
-        }
+            button {
+                padding: 12px 20px;
+                background: #16a34a;
+                color: white;
+                border: 0;
+                border-radius: 8px;
+                cursor: pointer;
+            }
 
-        #status {
-            font-size: 25px;
-            font-weight: bold;
-        }
+            #status {
+                font-size: 25px;
+                font-weight: bold;
+            }
 
-        #timer {
-            font-size: 22px;
-        }
+            #timer {
+                font-size: 22px;
+            }
 
-        .danger {
-            color: #ef4444;
-        }
+            .danger {
+                color: #ef4444;
+            }
 
-        pre {
-            text-align: left;
-            white-space: pre-wrap;
-            overflow-wrap: anywhere;
-        }
-      </style>
+            pre {
+                text-align: left;
+                white-space: pre-wrap;
+                overflow-wrap: anywhere;
+            }
+        </style>
     </head>
 
     <body>
 
-      <h1>Wine Cellar IoT Dashboard</h1>
+        <h1>Wine Cellar IoT Dashboard</h1>
 
-      <p>Device: s07-2026512865 | Scenario: S07</p>
+        <p>Device: s07-2026512865 | Scenario: S07</p>
 
-      <div class="card">
-        <h3>Temperature</h3>
-        <h2 id="temp">-- °C</h2>
-      </div>
+        <div class="card">
+            <h3>Temperature</h3>
+            <h2 id="temp">-- °C</h2>
+        </div>
 
-      <div class="card">
-        <h3>Humidity</h3>
-        <h2 id="humidity">-- %</h2>
-      </div>
+        <div class="card">
+            <h3>Humidity</h3>
+            <h2 id="humidity">-- %</h2>
+        </div>
 
-      <div class="card">
-        <h3>Dew Point</h3>
-        <h2 id="dew">-- °C</h2>
-      </div>
+        <div class="card">
+            <h3>Dew Point</h3>
+            <h2 id="dew">-- °C</h2>
+        </div>
 
-      <div class="card">
-        <h3>Status</h3>
-        <h2 id="status">Waiting</h2>
-      </div>
+        <div class="card">
+            <h3>Status</h3>
+            <h2 id="status">Waiting</h2>
+        </div>
 
-      <div class="card">
-        <h3>Time Since Last Reading</h3>
-        <div id="timer">No data</div>
-      </div>
+        <div class="card">
+            <h3>Time Since Last Reading</h3>
+            <div id="timer">No data</div>
+        </div>
 
-      <p>
-        <button onclick="sendTelemetry()">
-            Send Test Telemetry
-        </button>
-      </p>
+        <p>
+            <button onclick="sendTelemetry()">
+                Send Test Telemetry
+            </button>
+        </p>
 
-      <h2>Alerts</h2>
-      <pre id="alerts">No alerts yet</pre>
+        <h2>Alerts</h2>
+        <pre id="alerts">No alerts yet</pre>
 
-      <h2>Recent Telemetry</h2>
-      <pre id="history">Waiting for data...</pre>
+        <h2>Recent Telemetry</h2>
+        <pre id="history">Waiting for data...</pre>
 
-      <script>
+        <script>
 
-        let lastTime = null;
+            let lastTime = null;
 
-        async function sendTelemetry() {
-            const response = await fetch(
-                '/api/simulate',
-                {method: 'POST'}
+            async function sendTelemetry() {
+
+                const response = await fetch(
+                    '/api/simulate',
+                    {method: 'POST'}
+                );
+
+                const data = await response.json();
+
+                console.log(data);
+
+                await loadData();
+            }
+
+            function showTelemetry(d) {
+
+                document.getElementById('temp').innerText =
+                    d.temperature + ' °C';
+
+                document.getElementById('humidity').innerText =
+                    d.humidity + ' %';
+
+                document.getElementById('dew').innerText =
+                    d.dewPoint + ' °C';
+
+                document.getElementById('status').innerText =
+                    d.status;
+
+                lastTime = new Date(d.timestamp).getTime();
+
+                refreshTimer();
+            }
+
+            function refreshTimer() {
+
+                const el = document.getElementById('timer');
+
+                if (!lastTime) return;
+
+                const seconds = Math.floor(
+                    (Date.now() - lastTime) / 1000
+                );
+
+                el.innerText = seconds + ' seconds';
+
+                el.className = seconds > 150 ? 'danger' : '';
+            }
+
+            async function loadData() {
+
+                const h = await fetch('/api/history');
+                const history = await h.json();
+
+                document.getElementById('history').innerText =
+                    JSON.stringify(history, null, 2);
+
+                if (history.length > 0) {
+                    showTelemetry(history[0]);
+                }
+
+                const a = await fetch('/api/alerts');
+                const alertData = await a.json();
+
+                document.getElementById('alerts').innerText =
+                    JSON.stringify(alertData, null, 2);
+            }
+
+            const protocol =
+                location.protocol === 'https:' ? 'wss:' : 'ws:';
+
+            const ws = new WebSocket(
+                protocol + '//' + location.host + '/ws'
             );
 
-            const data = await response.json();
+            ws.onmessage = (event) => {
 
-            console.log(data);
+                const message = JSON.parse(event.data);
 
-            await loadData();
-        }
+                if (message.type === 'telemetry') {
+                    showTelemetry(message.data);
+                    loadData();
+                }
 
-        function showTelemetry(d) {
-            document.getElementById('temp').innerText =
-                d.temperature + ' °C';
+                if (message.type === 'alert') {
+                    loadData();
+                }
+            };
 
-            document.getElementById('humidity').innerText =
-                d.humidity + ' %';
+            setInterval(refreshTimer, 1000);
 
-            document.getElementById('dew').innerText =
-                d.dewPoint + ' °C';
+            loadData();
 
-            document.getElementById('status').innerText =
-                d.status;
-
-            lastTime = new Date(d.timestamp).getTime();
-
-            refreshTimer();
-        }
-
-        function refreshTimer() {
-            const el = document.getElementById('timer');
-
-            if (!lastTime) return;
-
-            const seconds = Math.floor(
-                (Date.now() - lastTime) / 1000
-            );
-
-            el.innerText = seconds + ' seconds';
-
-            el.className = seconds > 150 ? 'danger' : '';
-        }
-
-        async function loadData() {
-
-            const h = await fetch('/api/history');
-            const history = await h.json();
-
-            document.getElementById('history').innerText =
-                JSON.stringify(history, null, 2);
-
-            if (history.length > 0) {
-                showTelemetry(history[0]);
-            }
-
-            const a = await fetch('/api/alerts');
-            const alertData = await a.json();
-
-            document.getElementById('alerts').innerText =
-                JSON.stringify(alertData, null, 2);
-        }
-
-        const protocol =
-            location.protocol === 'https:' ? 'wss:' : 'ws:';
-
-        const ws = new WebSocket(
-            protocol + '//' + location.host + '/ws'
-        );
-
-        ws.onmessage = (event) => {
-
-            const message = JSON.parse(event.data);
-
-            if (message.type === 'telemetry') {
-                showTelemetry(message.data);
-                loadData();
-            }
-
-            if (message.type === 'alert') {
-                loadData();
-            }
-        };
-
-        setInterval(refreshTimer, 1000);
-
-        loadData();
-
-      </script>
+        </script>
 
     </body>
     </html>
@@ -415,6 +487,7 @@ async def receive_telemetry(data: dict):
     telemetry_history[:] = telemetry_history[:100]
 
     # Save telemetry to PostgreSQL
+
     with get_db_connection() as conn:
 
         conn.execute(
@@ -450,7 +523,8 @@ async def receive_telemetry(data: dict):
         "data": telemetry
     })
 
-    # High temperature alert
+    # HIGH TEMPERATURE ALERT
+
     if temp > 18:
 
         alert = {
@@ -483,6 +557,14 @@ async def receive_telemetry(data: dict):
             "type": "alert",
             "data": alert
         })
+
+        # SEND GMAIL EMAIL ALERT
+
+        await asyncio.to_thread(
+            send_email_alert,
+            temp,
+            humidity
+        )
 
     return telemetry
 
@@ -560,6 +642,7 @@ async def websocket_endpoint(websocket: WebSocket):
     connected_clients.add(websocket)
 
     try:
+
         while True:
             await websocket.receive_text()
 

@@ -1,4 +1,6 @@
-
+import os
+import psycopg
+from psycopg.rows import dict_row
 import asyncio
 import math
 import random
@@ -21,6 +23,39 @@ last_reading_time = datetime.now(timezone.utc)
 silent_alert_sent = False
 monitor_task = None
 
+DATABASE_URL = os.environ["DATABASE_URL"]
+
+
+def get_db_connection():
+    return psycopg.connect(
+        DATABASE_URL,
+        row_factory=dict_row
+    )
+
+
+def initialize_database():
+    with get_db_connection() as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS telemetry (
+                id SERIAL PRIMARY KEY,
+                device_id TEXT NOT NULL,
+                scenario TEXT NOT NULL,
+                temperature FLOAT NOT NULL,
+                humidity FLOAT NOT NULL,
+                dew_point FLOAT NOT NULL,
+                status TEXT NOT NULL,
+                timestamp TIMESTAMPTZ NOT NULL
+            )
+        """)
+
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS alerts (
+                id SERIAL PRIMARY KEY,
+                alert_type TEXT NOT NULL,
+                message TEXT NOT NULL,
+                timestamp TIMESTAMPTZ NOT NULL
+            )
+        """)
 
 def calculate_dew_point(temp, humidity):
     g = (
@@ -73,9 +108,26 @@ async def silent_device_monitor():
             }
 
             alerts.insert(0, alert)
+                        
+with get_db_connection() as conn:
+    conn.execute(
+        """
+        INSERT INTO alerts (alert_type, message, timestamp)
+        VALUES (%s, %s, %s)
+        """,
+        (
+            alert["type"],
+            alert["message"],
+            alert["timestamp"]
+        )
+    )
             await broadcast({"type": "alert", "data": alert})
 
 
+
+@app.on_event("startup")
+async def setup_database():
+    initialize_database()
 @app.on_event("startup")
 async def start_monitor():
     global monitor_task
@@ -232,6 +284,27 @@ async def receive_telemetry(data: dict):
     telemetry_history.insert(0, telemetry)
     telemetry_history[:] = telemetry_history[:100]
 
+    
+with get_db_connection() as conn:
+    conn.execute(
+        """
+        INSERT INTO telemetry
+        (device_id, scenario, temperature, humidity,
+         dew_point, status, timestamp)
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        """,
+        (
+            telemetry["deviceId"],
+            telemetry["scenario"],
+            telemetry["temperature"],
+            telemetry["humidity"],
+            telemetry["dewPoint"],
+            telemetry["status"],
+            telemetry["timestamp"]
+        )
+    )
+
+
     last_reading_time = datetime.now(timezone.utc)
     silent_alert_sent = False
 
@@ -246,6 +319,20 @@ async def receive_telemetry(data: dict):
             "timestamp": telemetry["timestamp"]
         }
         alerts.insert(0, alert)
+        
+with get_db_connection() as conn:
+    conn.execute(
+        """
+        INSERT INTO alerts (alert_type, message, timestamp)
+        VALUES (%s, %s, %s)
+        """,
+        (
+            alert["type"],
+            alert["message"],
+            alert["timestamp"]
+        )
+    )
+
         await broadcast({"type": "alert", "data": alert})
 
     return telemetry
@@ -279,3 +366,4 @@ async def websocket_endpoint(websocket: WebSocket):
             await websocket.receive_text()
     except WebSocketDisconnect:
         connected_clients.discard(websocket)
+

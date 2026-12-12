@@ -312,29 +312,25 @@ with get_db_connection() as conn:
                 f"[S07] WineCellar ALERT: {temp} C, {humidity} %"
             ),
             "timestamp": telemetry["timestamp"]
-        }
+              }
         alerts.insert(0, alert)
-        
-with get_db_connection() as conn:
-    conn.execute(
-        """
-        INSERT INTO alerts (alert_type, message, timestamp)
-        VALUES (%s, %s, %s)
-        """,
-        (
-            alert["type"],
-            alert["message"],
-            alert["timestamp"]
-        )
-    )
+
+        with get_db_connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO alerts (alert_type, message, timestamp)
+                VALUES (%s, %s, %s)
+                """,
+                (
+                    alert["type"],
+                    alert["message"],
+                    alert["timestamp"]
+                )
+            )
 
         await broadcast({"type": "alert", "data": alert})
 
     return telemetry
-
-
-@app.post("/api/simulate")
-async def simulate():
     return await receive_telemetry({
         "temperature": round(random.uniform(12, 21), 2),
         "humidity": round(random.uniform(55, 95), 2)
